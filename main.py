@@ -76,20 +76,27 @@ def wrap_deepmind_retro(env):
     env = ClipRewardEnv(env)
     return env
 
+def make_env_fn(game, scenario):
+    def _init():
+        env = make_retro(game=game, scenario=scenario)
+        env = wrap_deepmind_retro(env)
+        return env
+    return _init
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--game", default="SuperMarioWorld-Snes-v0")
-    # parser.add_argument("--state", default=stable_retro.State.DEFAULT)
     parser.add_argument("--scenario", default=None)
     args = parser.parse_args()
 
-    def make_env():
-        env = make_retro(game=args.game, scenario=args.scenario)
-        env = wrap_deepmind_retro(env)
-        return env
+    env_fns = [make_env_fn(args.game, args.scenario) for _ in range(8)]
 
-    venv = VecTransposeImage(VecFrameStack(SubprocVecEnv([make_env] * 8), n_stack=4))
+    venv = VecTransposeImage(
+        VecFrameStack(
+            SubprocVecEnv(env_fns, start_method="spawn"), 
+            n_stack=4
+        )
+    )
     model = PPO(
         policy="CnnPolicy",
         env=venv,

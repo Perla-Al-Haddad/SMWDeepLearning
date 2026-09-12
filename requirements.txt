@@ -6,6 +6,8 @@ torch==2.5.1+cu121
 torchaudio==2.5.1+cu121
 torchvision==0.20.1+cu121
 stable-retro==1.0.1
-stable_baselines3
-gymnasium
-opencv-python
+stable_baselines3==2.8.0
+gymnasium==1.2.3
+opencv-python==5.0.0.93
+nvidia-cudnn-cu12==9.1.0.70
+nvidia-cublas-cu12==12.1.3.1
