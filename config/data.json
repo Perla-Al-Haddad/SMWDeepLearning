@@ -1,0 +1,12 @@
+{
+  "info": {
+    "coins": { "address": 8261055, "type": "|u1" },
+    "lives": { "address": 8261054, "type": "|i1" },
+    "score": { "address": 8261428, "type": "<u4" },
+    "x": { "address": 8257684, "type": "<i2" },
+    "y": { "address": 8257686, "type": "<i2" },
+    "levelCleared": { "address": 8262803, "type": "|u1" },
+    "powerup": { "address": 8257561, "type": "|u1" }, 
+    "onYoshi": { "address": 8263802, "type": "|u1" }
+  }
+}
