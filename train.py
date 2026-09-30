@@ -151,7 +151,7 @@ class SpeedAndVerticalityWrapper(gym.Wrapper):
         return obs, reward, terminated, truncated, info
 
 class StagnationPenaltyWrapper(gym.Wrapper):
-    def __init__(self, env, max_stagnant_steps=50, penalty_per_step=1,
+    def __init__(self, env, max_stagnant_steps=80, penalty_per_step=5,
                  left_penalty_per_px=0.8, death_penalty=15.0):
         super().__init__(env)
         self.max_stagnant_steps = max_stagnant_steps
@@ -381,7 +381,7 @@ def main():
     args = parser.parse_args()
 
     training_levels = [
-        # 'YoshiIsland1', 
+        'YoshiIsland1', 
         'YoshiIsland2', 
         'DonutPlains1'
     ]
@@ -399,30 +399,30 @@ def main():
     venv = VecNormalize(venv, norm_obs=False, norm_reward=True, clip_reward=10.0)
 
     # Key PPO Hyperparameters tuned for CNN Pixel Inputs on Platformers:
-    model = PPO(
-        policy="CnnPolicy",           # Standard NatureCNN processing 4x84x84 input
-        env=venv,
-        device="cuda",                 # Preserving CPU override for WSL stability
-        tensorboard_log="./tensorboard_logs/",
-        learning_rate=2.5e-4,
-        n_steps=512,                  # Increased step window (512 steps * 8 envs = 4,096 horizon per update)
-        batch_size=256,               # Larger minibatch for stable CNN gradients
-        n_epochs=10,                  # 10 optimization epochs per batch
-        gamma=0.99,                   # Discount factor for long-term progression
-        gae_lambda=0.95,              # GAE parameter
-        clip_range=0.2,               # Standard PPO clipping range
-        ent_coef=0.01,                # Encourages action exploration across levels
-        vf_coef=0.5,
-        verbose=1,
-    )
-
-    # model = PPO.load(
-    #     args.load_path,
+    # model = PPO(
+    #     policy="CnnPolicy",           # Standard NatureCNN processing 4x84x84 input
     #     env=venv,
-    #     device="cuda", # Preserving your CPU override for WSL compatibility
-    #     # Note: Hyperparameters like gamma, clip_range, and ent_coef are automatically 
-    #     # restored from the saved zip file.
+    #     device="cuda",                 # Preserving CPU override for WSL stability
+    #     tensorboard_log="./tensorboard_logs/",
+    #     learning_rate=2.5e-4,
+    #     n_steps=512,                  # Increased step window (512 steps * 8 envs = 4,096 horizon per update)
+    #     batch_size=256,               # Larger minibatch for stable CNN gradients
+    #     n_epochs=10,                  # 10 optimization epochs per batch
+    #     gamma=0.99,                   # Discount factor for long-term progression
+    #     gae_lambda=0.95,              # GAE parameter
+    #     clip_range=0.2,               # Standard PPO clipping range
+    #     ent_coef=0.01,                # Encourages action exploration across levels
+    #     vf_coef=0.5,
+    #     verbose=1,
     # )
+
+    model = PPO.load(
+        args.load_path,
+        env=venv,
+        device="cuda", # Preserving your CPU override for WSL compatibility
+        # Note: Hyperparameters like gamma, clip_range, and ent_coef are automatically 
+        # restored from the saved zip file.
+    )
 
     checkpoint_callback = CheckpointCallback(
         save_freq=20_000, 
@@ -435,7 +435,7 @@ def main():
         total_timesteps=50_000_000,
         log_interval=1,
         callback=checkpoint_callback,
-        # reset_num_timesteps=False
+        reset_num_timesteps=False
     )
 
 if __name__ == "__main__":
