@@ -16,3 +16,14 @@ TODO:
 
 https://www.youtube.com/watch?v=lPYWaUAq_dY&start=2
 https://www.youtube.com/redirect?event=video_description&redir_token=QUZZTVljR3VVTU1WSjJwRHJ5WHhDbGswdkZUMnxBTl9pYzRmOXBoWDQwSGFpVEI1dkhUcW9tNUZQRmRMOXZFdTFfSVRubExiN3RJaFI0UXRabS0zSWxRUTdCX0ppdDhuRnVfY3Y0bW5scXp4cGpOLXZ6dmVScDktVzZ3dngtMWtT&q=https%3A%2F%2Fwww.videogames.ai%2F2019%2F01%2F29%2FSetup-OpenAI-baselines-retro.html&v=LRgGSQGNZeE
+
+- it's still jumping a lot despite the punishment... how to encourage it to jump only when necessary?
+different 
+- it's probably not helpful that different levels have different backgrounds... since we're training in cnn it probably doesn't help. We could look into image treatment options to extract only the contours of the image that are relevant to the gameplay. backgrounds of course have their own contours but we at least know that all black pixels are related to the actual playable scene. And maybe since this is a pixelated game we can just filter out all black pixels instead of using a complex contour extracting algorithm. Passing binary images will surely cost less than grey (255 vs 1). maybe then we would need to reduce the compressing of the image. 
+256 × 224 (2) vs 84x84 (255)
+114688 vs 1799280
+winner
+
+Update: implemented and working. Since we know enemy positions, we could make it easier for the model by superposing red squares on top of the enemies and a green or blue square over mario to make it eaiser for it to parse danger 
+
+- Check with prof if we need to actually create our own model or id training state of the art models from libraries enough while refining parameters. 

@@ -16,7 +16,7 @@
   "reward": {
     "variables": {
       "levelCleared": {
-        "reward": 100.0
+        "reward": 1000.0
       }
     }
   }

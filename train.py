@@ -40,6 +40,35 @@ class SMWWarpFrame(gym.ObservationWrapper):
         return np.expand_dims(frame, axis=-1)
 
 
+# frame_count = 0
+class SMWDarkPixelWrapper(gym.ObservationWrapper):
+    """Filters dark outline pixels with a tolerance threshold and closes gaps."""
+    def __init__(self, env, width=256, height=224, dark_threshold=45):
+        super().__init__(env)
+        self.width = width
+        self.height = height
+        self.dark_threshold = dark_threshold
+        self.observation_space = gym.spaces.Box(
+            low=0, high=255, shape=(self.height, self.width, 1), dtype=np.uint8
+        )
+        # 2x2 kernel to connect broken line pixels
+        self.kernel = np.ones((2, 2), np.uint8)
+
+    def observation(self, frame):
+        # global frame_count
+        lower_dark = np.array([0, 0, 0], dtype=np.uint8)
+        upper_dark = np.array([self.dark_threshold] * 3, dtype=np.uint8)
+        
+        binary_mask = cv2.inRange(frame, lower_dark, upper_dark)
+
+        if self.width != 256 or self.height != 224:
+            binary_mask = cv2.resize(binary_mask, (self.width, self.height), interpolation=cv2.INTER_NEAREST)
+        
+        # cv2.imwrite(filename=f"{frame_count:05d}.png", img=binary_mask)
+        # frame_count+=1
+
+        return np.expand_dims(binary_mask, axis=-1)
+
 class AdaptiveMultiLevelWrapper(gym.Wrapper):
     """Dynamically samples levels based on rolling historical agent performance."""
     def __init__(self, env, level_states, epsilon=0.25):
@@ -51,6 +80,7 @@ class AdaptiveMultiLevelWrapper(gym.Wrapper):
         self.ep_reward = 0.0
         self.current_lives = None
 
+    #! need to recheck this logic
     def reset(self, **kwargs):
         if self.current_level is not None:
             self.level_scores[self.current_level].append(self.ep_reward)
@@ -151,8 +181,8 @@ class SpeedAndVerticalityWrapper(gym.Wrapper):
         return obs, reward, terminated, truncated, info
 
 class StagnationPenaltyWrapper(gym.Wrapper):
-    def __init__(self, env, max_stagnant_steps=80, penalty_per_step=5,
-                 left_penalty_per_px=0.8, death_penalty=15.0):
+    def __init__(self, env, max_stagnant_steps=50, penalty_per_step=5,
+                 left_penalty_per_px=0.8, death_penalty=300.0):
         super().__init__(env)
         self.max_stagnant_steps = max_stagnant_steps
         self.penalty_per_step = penalty_per_step
@@ -187,6 +217,7 @@ class StagnationPenaltyWrapper(gym.Wrapper):
         else:
             self.stagnant_steps += 1
             if self.stagnant_steps >= self.max_stagnant_steps:
+                print("stagnating")
                 reward -= self.penalty_per_step
                 if self.stagnant_steps >= self.max_stagnant_steps * 2:
                     reward -= self.death_penalty
@@ -196,10 +227,10 @@ class StagnationPenaltyWrapper(gym.Wrapper):
 
 class RunningRewardWrapper(gym.Wrapper):
     """Rewards running fast, rewards sustaining max speed, and charges a small cost per jump."""
-    JUMP_ACTIONS = {2, 3, 5, 7}  # indices in SMWDiscreteActionWrapper that press B or A
+    JUMP_ACTIONS = {1}  # indices in SMWDiscreteActionWrapper that press B or A
 
-    def __init__(self, env, run_threshold=36, max_speed=37,
-                 run_bonus=0.1, max_speed_bonus=0.3,
+    def __init__(self, env, run_threshold=30, max_speed=37,
+                 run_bonus=2, max_speed_bonus=3,
                  streak_bonus=0.002, streak_cap=100, jump_penalty=10):
         super().__init__(env)
         self.run_threshold = run_threshold
@@ -222,10 +253,13 @@ class RunningRewardWrapper(gym.Wrapper):
         speed = info.get("xSpeed", 0)
         # Scaled bonus for running, extra for max speed, growing while it's held
         if speed >= self.run_threshold:
-            reward += self.run_bonus * min(speed / self.max_speed, 1.0)
+            r = self.run_bonus * min(speed / self.max_speed, 1.0)
+            reward += r
         if speed >= self.max_speed:
             self.streak = min(self.streak + 1, self.streak_cap)
-            reward += self.max_speed_bonus + self.streak_bonus * self.streak
+            r =  self.max_speed_bonus + self.streak_bonus * self.streak
+            print(r)
+            reward += r
         else:
             self.streak = 0
 
@@ -243,8 +277,8 @@ class SMWDiscreteActionWrapper(gym.ActionWrapper):
         self._actions = [
             [0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0],  # Right + Run (Y)
             [1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0],  # Right + Run + Jump
-            [0, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0],  # Right + Run + Spin Jump
-            [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0],  # Left
+            # [0, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0],  # Right + Run + Spin Jump
+            # [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0],  # Left
             [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],  # Jump straight up
             # [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],  # NOOP 
             # [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0],  # Left + Jump
@@ -293,7 +327,6 @@ class StochasticFrameSkip(gym.Wrapper):
                 break
 
         return ob, totrew, terminated, truncated, info
-
 class RewardViewerWrapper(gym.Wrapper):
     """Displays the raw game screen with real-time cumulative reward overlaid."""
     def __init__(self, env, env_id=0):
@@ -341,11 +374,11 @@ def make_retro(game, level_states, scenario=None, max_episode_steps=4500, env_id
     env = AdaptiveMultiLevelWrapper(env, level_states)
     
     # 2. Visual Processing: Resize screen to 84x84 grayscale
-    env = SMWWarpFrame(env, width=84, height=84)
+    env = SMWDarkPixelWrapper(env, width=256//2, height=224//2)
     
     # 3. Actions & Dynamics
     env = SMWDiscreteActionWrapper(env)
-    env = MaxAndSkipEnv(env, skip=4)
+    env = StochasticFrameSkip(env)
     
     # 4. Custom Shaping
     env = PowerUpRewardWrapper(env)
@@ -382,8 +415,8 @@ def main():
 
     training_levels = [
         'YoshiIsland1', 
-        'YoshiIsland2', 
-        'DonutPlains1'
+        # 'YoshiIsland2', 
+        # 'DonutPlains1'
     ]
 
     num_envs = 8
@@ -399,30 +432,30 @@ def main():
     venv = VecNormalize(venv, norm_obs=False, norm_reward=True, clip_reward=10.0)
 
     # Key PPO Hyperparameters tuned for CNN Pixel Inputs on Platformers:
-    # model = PPO(
-    #     policy="CnnPolicy",           # Standard NatureCNN processing 4x84x84 input
-    #     env=venv,
-    #     device="cuda",                 # Preserving CPU override for WSL stability
-    #     tensorboard_log="./tensorboard_logs/",
-    #     learning_rate=2.5e-4,
-    #     n_steps=512,                  # Increased step window (512 steps * 8 envs = 4,096 horizon per update)
-    #     batch_size=256,               # Larger minibatch for stable CNN gradients
-    #     n_epochs=10,                  # 10 optimization epochs per batch
-    #     gamma=0.99,                   # Discount factor for long-term progression
-    #     gae_lambda=0.95,              # GAE parameter
-    #     clip_range=0.2,               # Standard PPO clipping range
-    #     ent_coef=0.01,                # Encourages action exploration across levels
-    #     vf_coef=0.5,
-    #     verbose=1,
-    # )
-
-    model = PPO.load(
-        args.load_path,
+    model = PPO(
+        policy="CnnPolicy",           # Standard NatureCNN processing 4x84x84 input
         env=venv,
-        device="cuda", # Preserving your CPU override for WSL compatibility
-        # Note: Hyperparameters like gamma, clip_range, and ent_coef are automatically 
-        # restored from the saved zip file.
+        device="cuda",                 # Preserving CPU override for WSL stability
+        tensorboard_log="./tensorboard_logs/",
+        learning_rate=2.5e-4,
+        n_steps=512,                  # Increased step window (512 steps * 8 envs = 4,096 horizon per update)
+        batch_size=256,               # Larger minibatch for stable CNN gradients
+        n_epochs=10,                  # 10 optimization epochs per batch
+        gamma=0.99,                   # Discount factor for long-term progression
+        gae_lambda=0.95,              # GAE parameter
+        clip_range=0.2,               # Standard PPO clipping range
+        ent_coef=0.01,                # Encourages action exploration across levels
+        vf_coef=0.5,
+        verbose=1,
     )
+
+    # model = PPO.load(
+    #     args.load_path,
+    #     env=venv,
+    #     device="cuda", # Preserving your CPU override for WSL compatibility
+    #     # Note: Hyperparameters like gamma, clip_range, and ent_coef are automatically 
+    #     # restored from the saved zip file.
+    # )
 
     checkpoint_callback = CheckpointCallback(
         save_freq=20_000, 
@@ -435,7 +468,7 @@ def main():
         total_timesteps=50_000_000,
         log_interval=1,
         callback=checkpoint_callback,
-        reset_num_timesteps=False
+        # reset_num_timesteps=False
     )
 
 if __name__ == "__main__":
