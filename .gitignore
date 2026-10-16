@@ -219,6 +219,6 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-*.zip
+checkpoints/*
 
 tensorboard_logs/
