@@ -414,15 +414,12 @@ def main():
     args = parser.parse_args()
 
     training_levels = [
-        #'YoshiIsland1', 
-        #'YoshiIsland1_custom_1',
-        #'DonutPlains1_custom_1',
-        #'YoshiIsland2', 
-        'DonutPlains1_ckpt18',
+        'YoshiIsland1', 
+        # 'YoshiIsland2', 
         # 'DonutPlains1'
     ]
 
-    num_envs = 1
+    num_envs = 8
     env_fns = [make_env_fn(args.game, args.scenario, training_levels, i) for i in range(num_envs)]
 
     # 1. Parallel Subprocesses
