@@ -1,4 +1,6 @@
 import argparse
+import glob
+import gzip
 import multiprocessing as mp
 import os
 import random
@@ -53,6 +55,9 @@ STREAK_CAP = 100
 JUMP_PENALTY = 0.2             # once per jump *press*, not per held step
 
 CHECKPOINT_EVERY_TIMESTEPS = 160_000   # total env steps (converted to callback calls below)
+
+# For levels with custom start states: chance that an episode starts at the normal level start
+FULL_RUN_PROB = 0.25
 
 
 # =============================================================================
@@ -111,6 +116,24 @@ def guess_vecnormalize_path(model_path):
         return None
     candidate = f"{m.group(1)}_vecnormalize_{m.group(2)}_steps.pkl"
     return candidate if os.path.exists(candidate) else None
+
+
+def load_state_file(path):
+    """Read an emulator save state. stable-retro stores them gzip-compressed; fall back to raw bytes."""
+    try:
+        with gzip.open(path, "rb") as fh:
+            return fh.read()
+    except OSError:                      # not gzip (BadGzipFile is an OSError)
+        with open(path, "rb") as fh:
+            return fh.read()
+
+
+def load_state_dir(directory):
+    """All *.state files of a folder -> sorted list of (name, bytes)."""
+    paths = sorted(glob.glob(os.path.join(directory, "*.state")))
+    if not paths:
+        raise FileNotFoundError(f"No .state files found in {directory!r}")
+    return [(os.path.splitext(os.path.basename(p))[0], load_state_file(p)) for p in paths]
 
 
 # =============================================================================
@@ -315,10 +338,19 @@ class AdaptiveMultiLevelWrapper(gym.Wrapper):
     otherwise each env keeps its own history.
     """
     def __init__(self, env, level_states, epsilon=0.25, window=10,
-                 shared_scores=None, lock=None, fixed_level=None):
+                 shared_scores=None, lock=None, fixed_level=None,
+                 state_dirs=None, full_run_prob=FULL_RUN_PROB):
         super().__init__(env)
         self.fixed_level = fixed_level              # if set: this env always plays that level
         self.level_states = list(level_states)
+        self.full_run_prob = full_run_prob
+        # Custom start states per level, {level: [(name, bytes), ...]}, loaded once per process
+        # (only for the level this env can play when fixed_level is set).
+        self._custom_states = {
+            lvl: load_state_dir(d) for lvl, d in (state_dirs or {}).items()
+            if fixed_level is None or lvl == fixed_level
+        }
+        self.current_start = "full"
         self.epsilon = epsilon
         self.window = window
         self.shared_scores = shared_scores          # manager.dict() or None
@@ -366,16 +398,28 @@ class AdaptiveMultiLevelWrapper(gym.Wrapper):
 
         self.current_level = self._pick_level()
         self.ep_cleared = False
+        self.current_start = self._load_start_state()
+        return self.env.reset(**kwargs)
+
+    def _load_start_state(self):
+        """Custom mid-level start (uniform over the level's state files) or the normal level
+        start. Returns the start's name ("full" for the normal start)."""
+        custom = self._custom_states.get(self.current_level)
+        if custom and random.random() >= self.full_run_prob:
+            name, state = random.choice(custom)
+            self.env.unwrapped.initial_state = state    # consumed by RetroEnv.reset()
+            return name
         self.env.unwrapped.load_state(
             f"{self.current_level}.state", inttype=retro.data.Integrations.ALL
         )
-        return self.env.reset(**kwargs)
+        return "full"
 
     def step(self, action):
         obs, reward, terminated, truncated, info = self.env.step(action)
         if info.get("levelCleared", 0) > 0:
             self.ep_cleared = True
         info["level"] = self.current_level      # read by LevelStatsCallback
+        info["start"] = self.current_start
         # Whatever reward the scenario defines is ignored: all reward comes from the wrappers
         # above, and the level sampler scores levels by clear rate.
         return obs, 0.0, terminated, truncated, info
@@ -676,7 +720,8 @@ class RewardViewerWrapper(gym.Wrapper):
 # =============================================================================
 
 def make_retro(game, level_states, scenario=None, max_episode_steps=4500, env_id=0,
-               view=False, shared_scores=None, lock=None, obs_kwargs=None, fixed_level=None):
+               view=False, shared_scores=None, lock=None, obs_kwargs=None, fixed_level=None,
+               state_dirs=None, full_run_prob=FULL_RUN_PROB):
     env = retro.make(
         game,
         scenario=scenario,
@@ -686,7 +731,8 @@ def make_retro(game, level_states, scenario=None, max_episode_steps=4500, env_id
 
     # 1. Level switching (sees every emulator frame -> raw episode reward)
     env = AdaptiveMultiLevelWrapper(env, level_states, fixed_level=fixed_level,
-                                    shared_scores=shared_scores, lock=lock)
+                                    shared_scores=shared_scores, lock=lock,
+                                    state_dirs=state_dirs, full_run_prob=full_run_prob)
 
     # 2. Frame skip right above the emulator, so everything above runs once per 4 frames
     env = StochasticFrameSkip(env, n=4, stickprob=0.25)
@@ -720,12 +766,13 @@ def make_retro(game, level_states, scenario=None, max_episode_steps=4500, env_id
 
 
 def make_env_fn(game, scenario, level_states, env_id, view, shared_scores, lock,
-                obs_kwargs=None, fixed_level=None):
+                obs_kwargs=None, fixed_level=None, state_dirs=None, full_run_prob=FULL_RUN_PROB):
     def _init():
         return make_retro(game=game, scenario=scenario, level_states=level_states,
                           env_id=env_id, view=view,
                           shared_scores=shared_scores, lock=lock, obs_kwargs=obs_kwargs,
-                          fixed_level=fixed_level)
+                          fixed_level=fixed_level, state_dirs=state_dirs,
+                          full_run_prob=full_run_prob)
     return _init
 
 
@@ -734,34 +781,55 @@ def make_env_fn(game, scenario, level_states, env_id, view, shared_scores, lock,
 # =============================================================================
 
 class LevelStatsCallback(BaseCallback):
-    """Logs per-level stats to TensorBoard over a rolling window of finished episodes:
-    levels/<level>/clear_rate, ep_rew_mean (shaped reward), ep_len_mean, episodes_in_window."""
-    def __init__(self, window=50):
+    """Per-level stats to TensorBoard over rolling windows of finished episodes.
+
+    levels/<level>/clear_rate            only episodes that started at the normal level start
+    levels/<level>/clear_rate_any_start  all episodes of the level, custom mid-level starts included
+    levels/<level>/ep_rew_mean, ep_len_mean, episodes_in_window   (any start; shaped reward)
+    states/<level>/<state>/clear_rate    per custom start state (shorter window: fewer episodes each)
+    """
+    def __init__(self, window=50, state_window=20, state_stats=True):
         super().__init__()
-        self.history = defaultdict(lambda: deque(maxlen=window))   # level -> (cleared, rew, len)
+        self.state_stats = state_stats       # False: don't track/log per-start-state curves
+        self.full = defaultdict(lambda: deque(maxlen=window))            # level -> cleared
+        self.any = defaultdict(lambda: deque(maxlen=window))             # level -> (cleared, rew, len)
+        self.by_state = defaultdict(lambda: deque(maxlen=state_window))  # (level, start) -> cleared
 
     def _on_step(self):
         for info in self.locals["infos"]:
             episode, level = info.get("episode"), info.get("level")
             if episode is None or level is None:
                 continue
+            start = info.get("start", "full")
             cleared = 1.0 if info.get("levelCleared", 0) > 0 else 0.0
-            self.history[level].append((cleared, episode["r"], episode["l"]))
+            self.any[level].append((cleared, episode["r"], episode["l"]))
+            if start == "full":
+                self.full[level].append(cleared)
+            elif self.state_stats:
+                self.by_state[(level, start)].append(cleared)
         return True
 
     def _on_rollout_end(self):
-        for level, hist in self.history.items():
+        for level, hist in self.any.items():
             arr = np.array(hist, dtype=np.float64)
-            self.logger.record(f"levels/{level}/clear_rate", float(arr[:, 0].mean()))
+            self.logger.record(f"levels/{level}/clear_rate_any_start", float(arr[:, 0].mean()))
             self.logger.record(f"levels/{level}/ep_rew_mean", float(arr[:, 1].mean()))
             self.logger.record(f"levels/{level}/ep_len_mean", float(arr[:, 2].mean()))
             self.logger.record(f"levels/{level}/episodes_in_window", len(arr))
+            full = self.full.get(level)
+            if full:
+                self.logger.record(f"levels/{level}/clear_rate", float(np.mean(full)))
+        for (level, start), hist in self.by_state.items():
+            # TensorBoard only: SB3's console table truncates long keys and raises on collisions
+            self.logger.record(f"states/{level}/{start}/clear_rate", float(np.mean(hist)),
+                               exclude="stdout")
 
 
-def preview(args, levels, obs_kwargs):
+def preview(args, levels, obs_kwargs, state_dirs=None):
     """Run one env with a simple scripted policy (hold right+run, jump now and then) and
     write the observation PNGs, without training anything."""
-    env = make_retro(args.game, levels, scenario=args.scenario, env_id=0, obs_kwargs=obs_kwargs)
+    env = make_retro(args.game, levels, scenario=args.scenario, env_id=0, obs_kwargs=obs_kwargs,
+                     state_dirs=state_dirs, full_run_prob=args.full_run_prob)
     env.reset()
     for t in range(args.preview):
         _, _, terminated, truncated, _ = env.step(1 if t % 30 < 12 else 0)
@@ -786,6 +854,15 @@ def main():
     parser.add_argument("--level-mode", choices=["fixed", "adaptive"], default="fixed",
                         help="fixed: env i always plays levels[i %% n_levels] (even split); "
                              "adaptive: every reset samples a level by clear rate")
+    parser.add_argument("--state-dirs", nargs="+", default=None, metavar="LEVEL=DIR",
+                        help="Custom start states: a folder of .state files per level, e.g. "
+                             "--state-dirs DonutPlains1=states/custom_states_donutPlains1. "
+                             "Each episode of that level starts at a random state of the folder")
+    parser.add_argument("--no-state-stats", action="store_true",
+                        help="Don't log per-start-state clear rates to TensorBoard")
+    parser.add_argument("--full-run-prob", type=float, default=FULL_RUN_PROB,
+                        help="For levels with --state-dirs: chance that an episode still starts "
+                             "at the normal level start")
     parser.add_argument("--total-timesteps", type=int, default=50_000_000)
     parser.add_argument("--view", action="store_true",
                         help="Show the reward overlay window for env 0 only")
@@ -816,8 +893,20 @@ def main():
     if fixed and args.num_envs < len(training_levels):
         parser.error("--num-envs must be >= the number of --levels in fixed mode")
 
+    state_dirs = {}
+    for item in args.state_dirs or []:
+        level, sep, directory = item.partition("=")
+        if not sep or level not in training_levels or not os.path.isdir(directory):
+            parser.error("--state-dirs entries must look like LEVEL=DIR, with LEVEL listed in "
+                         f"--levels and DIR an existing folder (got {item!r})")
+        state_dirs[level] = directory
+    if state_dirs:
+        print("Custom start states:",
+              {lvl: len(glob.glob(os.path.join(d, '*.state'))) for lvl, d in state_dirs.items()},
+              f"(normal level start with probability {args.full_run_prob})")
+
     if args.preview:
-        preview(args, training_levels, obs_kwargs)
+        preview(args, training_levels, obs_kwargs, state_dirs)
         return
 
     # Level scores shared between all subprocess envs (only useful with >1 level)
@@ -831,7 +920,8 @@ def main():
         make_env_fn(args.game, args.scenario, training_levels, i,
                     view=(args.view and i == 0),
                     shared_scores=shared_scores, lock=lock, obs_kwargs=obs_kwargs,
-                    fixed_level=(training_levels[i % len(training_levels)] if fixed else None))
+                    fixed_level=(training_levels[i % len(training_levels)] if fixed else None),
+                    state_dirs=state_dirs, full_run_prob=args.full_run_prob)
         for i in range(args.num_envs)
     ]
     if fixed:
@@ -897,7 +987,8 @@ def main():
         model.learn(
             total_timesteps=args.total_timesteps,
             log_interval=1,
-            callback=CallbackList([checkpoint_callback, LevelStatsCallback()]),
+            callback=CallbackList([checkpoint_callback,
+                                   LevelStatsCallback(state_stats=not args.no_state_stats)]),
             reset_num_timesteps=False,
         )
     finally:
