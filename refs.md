@@ -27,3 +27,17 @@ winner
 Update: implemented and working. Since we know enemy positions, we could make it easier for the model by superposing red squares on top of the enemies and a green or blue square over mario to make it eaiser for it to parse danger 
 
 - Check with prof if we need to actually create our own model or id training state of the art models from libraries enough while refining parameters. 
+
+Goal:
+5 pages
+baseline
+question experimentale -> reponse
+Can you train an AI using a cnn network instead of mlp when the ram data is not available? 
+Yes. When the raw data is not available, mlp training becomes very difficult, but a cnn network with image treatment gives a good alternative for training.
+
+8.4 h - 280fps training time
+39.2 h - 60fps real time
+
+YoshiIsland1 - 82%
+YoshiIsland2 - 30%
+DonutPlains1 - 74%

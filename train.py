@@ -1,6 +1,8 @@
 import argparse
 import glob
 import gzip
+import inspect
+import json
 import multiprocessing as mp
 import os
 import random
@@ -52,12 +54,19 @@ RUN_BONUS = 0.1               # scaled by speed / MAX_SPEED
 MAX_SPEED_BONUS = 0.1
 STREAK_BONUS = 0.001           # per consecutive step at max speed (capped by STREAK_CAP)
 STREAK_CAP = 100
-JUMP_PENALTY = 0.2             # once per jump *press*, not per held step
+JUMP_PENALTY = 0.0             # once per jump *press*, not per held step
 
 CHECKPOINT_EVERY_TIMESTEPS = 160_000   # total env steps (converted to callback calls below)
 
 # For levels with custom start states: chance that an episode starts at the normal level start
-FULL_RUN_PROB = 0.25
+FULL_RUN_PROB = 0.8
+
+# Env stack settings (used by make_retro / main and recorded in run_config.json)
+FRAME_SKIP = 4
+STICK_PROB = 0.25
+N_STACK = 4
+OBS_W, OBS_H = 128, 112
+RUN_CONFIG_NAME = "run_config.json"
 
 
 # =============================================================================
@@ -110,11 +119,16 @@ def read_x(env):
 
 
 def guess_vecnormalize_path(model_path):
-    """mario_x_160000_steps.zip -> mario_x_vecnormalize_160000_steps.pkl (if it exists)."""
+    """Find the VecNormalize stats saved with a model checkpoint (if they exist):
+    mario_x_160000_steps.zip -> mario_x_vecnormalize_160000_steps.pkl
+    mario_x_final.zip        -> mario_x_final_vecnormalize.pkl"""
     m = re.match(r"(.*)_(\d+)_steps\.zip$", model_path)
-    if not m:
+    if m:
+        candidate = f"{m.group(1)}_vecnormalize_{m.group(2)}_steps.pkl"
+    elif model_path.endswith("_final.zip"):
+        candidate = model_path[:-len(".zip")] + "_vecnormalize.pkl"
+    else:
         return None
-    candidate = f"{m.group(1)}_vecnormalize_{m.group(2)}_steps.pkl"
     return candidate if os.path.exists(candidate) else None
 
 
@@ -735,14 +749,14 @@ def make_retro(game, level_states, scenario=None, max_episode_steps=4500, env_id
                                     state_dirs=state_dirs, full_run_prob=full_run_prob)
 
     # 2. Frame skip right above the emulator, so everything above runs once per 4 frames
-    env = StochasticFrameSkip(env, n=4, stickprob=0.25)
+    env = StochasticFrameSkip(env, n=FRAME_SKIP, stickprob=STICK_PROB)
 
     # 3. Observation: 112x128, channels = outlines / enemy hitboxes / Mario hitbox
     #    (preprocessed once per agent step)
     obs_kw = dict(obs_kwargs or {})
     if env_id != 0:
         obs_kw["debug_dir"] = None       # only env 0 writes PNGs
-    env = SMWDarkPixelWrapper(env, width=256 // 2, height=224 // 2, env_id=env_id, **obs_kw)
+    env = SMWDarkPixelWrapper(env, width=OBS_W, height=OBS_H, env_id=env_id, **obs_kw)
 
     # 4. Actions
     env = SMWDiscreteActionWrapper(env)
@@ -825,6 +839,104 @@ class LevelStatsCallback(BaseCallback):
                                exclude="stdout")
 
 
+REWARD_CONSTANTS = [
+    "PROGRESS_PER_PX", "TIME_PENALTY", "LEFT_PENALTY_PER_PX", "TELEPORT_PX", "STAGNATION_STEPS",
+    "STAGNATION_PENALTY_PER_STEP", "STAGNATION_KILL_PENALTY", "DEATH_PENALTY", "COMPLETION_BONUS",
+    "COMPLETION_SPEED_BONUS_PER_STEP", "POWERUP_PICKUP", "POWERUP_LOSS", "RUN_BONUS",
+    "MAX_SPEED_BONUS", "STREAK_BONUS", "STREAK_CAP", "JUMP_PENALTY",
+]
+
+
+def current_run_config(args):
+    """Everything that changes what the saved policy sees or does (policy_inputs: must match when
+    resuming / evaluating) or what its value function was trained on (rewards)."""
+    obs_params = inspect.signature(SMWDarkPixelWrapper.__init__).parameters
+    cfg = {
+        "policy_inputs": {
+            "actions": ACTIONS,
+            "entity_channels": not args.no_entities,
+            "obs_size_hw": [OBS_H, OBS_W],
+            "dark_threshold": obs_params["dark_threshold"].default,
+            "close_gaps": obs_params["close_gaps"].default,
+            "n_stack": N_STACK,
+            "frame_skip": FRAME_SKIP,
+            "stick_prob": STICK_PROB,
+            "mario_boxes": MARIO_BOXES,
+            "default_sprite_box": DEFAULT_SPRITE_BOX,
+            "sprite_box_overrides": SPRITE_BOX_OVERRIDES,
+            "non_hostile_sprite_ids": sorted(NON_HOSTILE_SPRITE_IDS),
+            "hostile_statuses": list(HOSTILE_STATUSES),
+        },
+        "rewards": {k: globals()[k] for k in REWARD_CONSTANTS},
+    }
+    return json.loads(json.dumps(cfg))      # normalise tuples/int keys exactly like the file will
+
+
+def _diff(old, new, prefix=""):
+    if isinstance(old, dict) and isinstance(new, dict):
+        out = []
+        for k in sorted(set(old) | set(new)):
+            out += _diff(old.get(k), new.get(k), f"{prefix}{k}.")
+        return out
+    return [] if old == new else [(prefix.rstrip("."), old, new)]
+
+
+def check_run_config(load_path, cfg, ignore_mismatch=False):
+    """Compare the current setup with the one the checkpoint was trained with."""
+    path = os.path.join(os.path.dirname(os.path.abspath(load_path)), RUN_CONFIG_NAME)
+    if not os.path.exists(path):
+        print(f"NOTE: no {RUN_CONFIG_NAME} next to {load_path} (older run): can't verify that the "
+              "actions / observation / rewards match what it was trained with.")
+        return
+    with open(path) as fh:
+        old = json.load(fh)
+    for key, o, n in _diff(old.get("rewards"), cfg["rewards"]):
+        print(f"WARNING reward setting changed since training: {key}: {o} -> {n}")
+    bad = _diff(old.get("policy_inputs"), cfg["policy_inputs"])
+    for key, o, n in bad:
+        print(f"MISMATCH policy input/output changed since training: {key}:\n    trained: {o}\n    now:     {n}")
+    if bad and not ignore_mismatch:
+        raise SystemExit("Refusing to continue: this checkpoint was trained with a different "
+                         "observation/action setup. Restore the old settings, or pass "
+                         "--ignore-config-mismatch to go on anyway.")
+
+
+def save_run_config(cfg, directory="./checkpoints"):
+    os.makedirs(directory, exist_ok=True)
+    with open(os.path.join(directory, RUN_CONFIG_NAME), "w") as fh:
+        json.dump(cfg, fh, indent=2)
+
+
+def run_evaluation(args, venv, levels):
+    """Play episodes with the saved policy (no training) and print per-level results.
+    Uses exactly the training env stack, so numbers compare with the TensorBoard curves."""
+    model = PPO.load(args.load_path, env=venv, device="cuda")
+    unique_levels = sorted(set(levels))
+    quota = -(-args.eval // len(unique_levels))                 # episodes per level
+    counts = defaultdict(int)
+    results = defaultdict(list)                                 # (level, "full"|"custom") -> rows
+    obs = venv.reset()
+    while any(counts[lvl] < quota for lvl in unique_levels):
+        actions, _ = model.predict(obs, deterministic=args.deterministic)
+        obs, _, dones, infos = venv.step(actions)
+        for info, done in zip(infos, dones):
+            level = info.get("level")
+            if not done or "episode" not in info or counts[level] >= quota:
+                continue
+            counts[level] += 1
+            kind = "full" if info.get("start", "full") == "full" else "custom"
+            results[(level, kind)].append((float(info.get("levelCleared", 0) > 0),
+                                           info["episode"]["r"], info["episode"]["l"]))
+
+    mode = "deterministic" if args.deterministic else "stochastic (same as training)"
+    print(f"\nEvaluation of {args.load_path}: {mode}")
+    print(f"{'level':<22}{'start':<8}{'episodes':>9}{'clear rate':>12}{'mean reward':>13}{'mean length':>13}")
+    for (level, kind), rows in sorted(results.items(), key=lambda kv: (str(kv[0][0]), kv[0][1])):
+        arr = np.array(rows, dtype=np.float64)
+        print(f"{str(level):<22}{kind:<8}{len(arr):>9}{arr[:, 0].mean():>12.2f}"
+              f"{arr[:, 1].mean():>13.1f}{arr[:, 2].mean():>13.0f}")
+
+
 def preview(args, levels, obs_kwargs, state_dirs=None):
     """Run one env with a simple scripted policy (hold right+run, jump now and then) and
     write the observation PNGs, without training anything."""
@@ -863,6 +975,15 @@ def main():
     parser.add_argument("--full-run-prob", type=float, default=FULL_RUN_PROB,
                         help="For levels with --state-dirs: chance that an episode still starts "
                              "at the normal level start")
+    parser.add_argument("--eval", type=int, default=0, metavar="N",
+                        help="No training: play about N episodes (split evenly over --levels) with "
+                             "the policy in --load-path and print clear rates. Use --full-run-prob 1 "
+                             "to evaluate full runs only")
+    parser.add_argument("--deterministic", action="store_true",
+                        help="With --eval: take the most likely action instead of sampling")
+    parser.add_argument("--ignore-config-mismatch", action="store_true",
+                        help="Continue even if the checkpoint's run_config.json differs in "
+                             "actions/observation settings")
     parser.add_argument("--total-timesteps", type=int, default=50_000_000)
     parser.add_argument("--view", action="store_true",
                         help="Show the reward overlay window for env 0 only")
@@ -879,6 +1000,8 @@ def main():
                         help="Run N scripted steps in one env, dump PNGs and exit (no training)")
     args = parser.parse_args()
 
+    if args.eval and not args.load_path:
+        parser.error("--eval needs --load-path")
     if args.preview and not args.dump_frames:
         args.dump_frames = "obs_dump"
     obs_kwargs = dict(
@@ -904,6 +1027,10 @@ def main():
         print("Custom start states:",
               {lvl: len(glob.glob(os.path.join(d, '*.state'))) for lvl, d in state_dirs.items()},
               f"(normal level start with probability {args.full_run_prob})")
+
+    run_cfg = current_run_config(args)
+    if args.load_path:
+        check_run_config(args.load_path, run_cfg, args.ignore_config_mismatch)
 
     if args.preview:
         preview(args, training_levels, obs_kwargs, state_dirs)
@@ -932,7 +1059,15 @@ def main():
     venv = SubprocVecEnv(env_fns, start_method="spawn")
 
     # 2. Stack 4 frames along the channel dimension -> (112, 128, 4 * n_channels), transposed by SB3
-    venv = VecFrameStack(venv, n_stack=4)
+    venv = VecFrameStack(venv, n_stack=N_STACK)
+
+    if args.eval:
+        # The policy never sees VecNormalize (norm_obs=False), so evaluation doesn't need its stats
+        run_evaluation(args, venv, training_levels)
+        venv.close()
+        if manager is not None:
+            manager.shutdown()
+        return
 
     # 3. Reward normalisation, with running statistics restored when resuming
     vecnorm_path = args.vecnormalize_path
@@ -982,6 +1117,7 @@ def main():
         save_vecnormalize=True,
     )
 
+    save_run_config(run_cfg)
     print("Starting PPO training...")
     try:
         model.learn(
@@ -989,7 +1125,7 @@ def main():
             log_interval=1,
             callback=CallbackList([checkpoint_callback,
                                    LevelStatsCallback(state_stats=not args.no_state_stats)]),
-            reset_num_timesteps=False,
+            reset_num_timesteps=False if args.load_path else True,
         )
     finally:
         os.makedirs("./checkpoints", exist_ok=True)
