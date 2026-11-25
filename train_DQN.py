@@ -25,9 +25,7 @@ from stable_baselines3.common.vec_env import (
 )
 
 
-# =============================================================================
-# REWARD CONFIG (Strictement identique à train_2.py de PPO)
-# =============================================================================
+
 
 PROGRESS_PER_PX = 0.1          # reward per new pixel gained past the furthest x
 TIME_PENALTY = 0.02            # per agent step
@@ -51,12 +49,12 @@ RUN_BONUS = 0.1               # scaled by speed / MAX_SPEED
 MAX_SPEED_BONUS = 0.1
 STREAK_BONUS = 0.001           # per consecutive step at max speed (capped by STREAK_CAP)
 STREAK_CAP = 100
-JUMP_PENALTY = 0.2             # once per jump *press*, not per held step
+JUMP_PENALTY = 0.0             # once per jump *press*, not per held step
 
 CHECKPOINT_EVERY_TIMESTEPS = 160_000   # total env steps (converted to callback calls below)
 
 # For levels with custom start states: chance that an episode starts at the normal level start
-FULL_RUN_PROB = 0.25
+FULL_RUN_PROB = 0.8
 
 
 # =============================================================================
