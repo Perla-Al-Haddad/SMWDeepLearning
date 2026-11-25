@@ -26,7 +26,7 @@ winner
 
 Update: implemented and working. Since we know enemy positions, we could make it easier for the model by superposing red squares on top of the enemies and a green or blue square over mario to make it eaiser for it to parse danger 
 
-- Check with prof if we need to actually create our own model or id training state of the art models from libraries enough while refining parameters. 
+- Check if we need to actually create our own model or is training state of the art models from libraries enough while refining parameters. 
 
 Goal:
 5 pages

@@ -398,7 +398,7 @@ def make_env_fn(game, scenario, level_states, env_id, render):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--game", default="SuperMarioWorld-Snes-v0")
-    parser.add_argument("--scenario", default="config/scenario.json")
+    parser.add_argument("--scenario", default="data/input/config/scenario.json")
     parser.add_argument("--load-path", type=str, default=None, help="Path to the .zip DQN model to load")
     parser.add_argument("--buffer-size", type=int, default=60_000, help="Replay buffer capacity")
     parser.add_argument("--num-envs", type=int, default=1, help="Number of parallel environments")

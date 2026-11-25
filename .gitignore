@@ -221,4 +221,5 @@ __marimo__/
 
 checkpoints/*
 
-tensorboard_logs/
+data/output/checkpoints/
+data/output/tensorboard_logs/
