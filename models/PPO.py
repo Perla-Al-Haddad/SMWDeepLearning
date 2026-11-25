@@ -1,14 +1,18 @@
+import torch
 from models.base import BaseModel
-
 from stable_baselines3 import PPO
 
 
 class PPOModel(BaseModel):
 
+    def __init__(self, load_path, venv, device=None):
+        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        super().__init__(load_path, venv)
+
     def _create_model(self, load_path, venv):
         if load_path:
             # gamma, clip_range, ent_coef, ... are restored from the saved zip
-            model = PPO.load(load_path, env=venv, device="cuda")
+            model = PPO.load(load_path, env=venv, device=self.device)
         else:
             model = PPO(
                 policy="CnnPolicy",

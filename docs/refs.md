@@ -35,9 +35,15 @@ question experimentale -> reponse
 Can you train an AI using a cnn network instead of mlp when the ram data is not available? 
 Yes. When the raw data is not available, mlp training becomes very difficult, but a cnn network with image treatment gives a good alternative for training.
 
+PPO : 
 8.4 h - 280fps training time
 39.2 h - 60fps real time
 
 YoshiIsland1 - 82%
 YoshiIsland2 - 30%
 DonutPlains1 - 74%
+
+DQN : after 24h of training
+DonutPlains1 - 19%
+YoshiIsland1 - 33%
+YoshiIsland2 - 44% (DQN a moins overfit ? il généralise mieux les niveaux inconnu ?)

@@ -5,12 +5,13 @@ import argparse
 import multiprocessing as mp
 
 from stable_baselines3.common.callbacks import CallbackList, CheckpointCallback
-from stable_baselines3.common.vec_env import SubprocVecEnv, VecFrameStack, VecNormalize
+from stable_baselines3.common.vec_env import SubprocVecEnv, VecFrameStack, VecNormalize, VecTransposeImage
 
 from utils.constants import *
 from utils.utils import *
 from evaluate import run_evaluation
 from models.PPO import PPOModel
+from models.DQN import DQNModel
 from train import make_retro
 from train.tensorboard_config import LevelStatsCallback
 
@@ -38,6 +39,8 @@ def main():
     parser.add_argument("--vecnormalize-path", type=str, default=None,
                         help="Path to the matching VecNormalize .pkl "
                              "(auto-detected next to a checkpoint .zip if omitted)")
+    parser.add_argument("--buffer-size", type=int, default=50_000,
+                        help="DQN replay buffer capacity (50k with 3-ch obs ~= 8.5 GB RAM)")
     parser.add_argument("--num-envs", type=int, default=8)
     parser.add_argument("--levels", nargs="+", default=["YoshiIsland1"],
                         help="Level states to train on, e.g. --levels YoshiIsland1 YoshiIsland2")
@@ -71,6 +74,9 @@ def main():
 
     if args.eval and not args.load_path:
         parser.error("--eval needs --load-path")
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    print(f"[INFO] Exécution de {args.model} sur le périphérique : {device.upper()}")    
 
     training_levels = args.levels
     fixed = args.level_mode == "fixed"
@@ -113,6 +119,11 @@ def main():
     # 2. Stack 4 frames along the channel dimension -> (112, 128, 4 * n_channels), transposed by SB3
     venv = VecFrameStack(venv, n_stack=N_STACK)
 
+    # 3. For DQN: transpose (H, W, C) -> (C, H, W) BEFORE VecNormalize
+    # Required for compatibility between VecNormalize.get_original_obs() and DQN ReplayBuffer
+    if args.model == "DQN":
+        venv = VecTransposeImage(venv)
+
     # 3. Reward normalisation, with running statistics restored when resuming
     vecnorm_path = args.vecnormalize_path
     if vecnorm_path is None and args.load_path:
@@ -133,9 +144,14 @@ def main():
 
     # 4. Model: resume if a path is given, otherwise start fresh
     if args.model == "PPO":
-        model = PPOModel(args.load_path, venv).model
+        model = PPOModel(args.load_path, venv, device=device).model
     elif args.model == "DQN":
-        pass
+        model = DQNModel(
+            args.load_path,
+            venv,
+            buffer_size=args.buffer_size,
+            device=device,
+        ).model
     else:
         raise Exception(args.model + " is not a valid model.")
 
@@ -146,10 +162,13 @@ def main():
             manager.shutdown()
         return
 
+    output_dir = os.path.join("./data/output/checkpoints", args.model)
+    os.makedirs(output_dir, exist_ok=True)
+
     checkpoint_callback = CheckpointCallback(
         save_freq=max(CHECKPOINT_EVERY_TIMESTEPS // args.num_envs, 1),
         save_path="./data/output/checkpoints/",
-        name_prefix="mario_cnn_multilevel",
+        name_prefix=f"mario_{args.model.lower()}_multilevel",
         save_vecnormalize=True,
     )
 
@@ -160,13 +179,16 @@ def main():
             log_interval=1,
             callback=CallbackList([checkpoint_callback,
                                    LevelStatsCallback(state_stats=not args.no_state_stats)]),
+            tb_log_name=args.model,
             reset_num_timesteps=False if args.load_path else True,
         )
+    except KeyboardInterrupt:
+        print("\n[!] Interruption manuelle détectée (Ctrl+C). Sauvegarde en cours...")
     finally:
-        output_path = "./data/output/checkpoints/" + args.model
-        os.makedirs(output_path, exist_ok=True)
-        model.save(output_path + "mario_cnn_multilevel")
-        venv.save(output_path + "mario_cnn_multilevel_vecnormalize.pkl")
+        os.makedirs(output_dir, exist_ok=True)
+        model.save(os.path.join(output_dir, f"mario_{args.model.lower()}_multilevel_final"))
+        venv.save(os.path.join(output_dir, f"mario_{args.model.lower()}_multilevel_final_vecnormalize.pkl"))
+        print(f"[OK] Modèle et VecNormalize sauvegardés dans {output_dir}/")
         venv.close()
         if manager is not None:
             manager.shutdown()

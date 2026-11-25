@@ -1,5 +1,5 @@
 import numpy as np
-
+import torch
 from collections import defaultdict
 
 
@@ -7,7 +7,8 @@ def run_evaluation(args, venv, levels, model):
     """Play episodes with the saved policy (no training) and print per-level results.
     Uses exactly the training env stack, so numbers compare with the TensorBoard curves."""
     
-    model = model.load(args.load_path, env=venv, device="cuda")
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model = model.load(args.load_path, env=venv, device=device)
     unique_levels = sorted(set(levels))
     quota = -(-args.eval // len(unique_levels))                 # episodes per level
     counts = defaultdict(int)
