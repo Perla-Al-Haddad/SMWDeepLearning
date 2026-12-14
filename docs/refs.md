@@ -46,4 +46,12 @@ DonutPlains1 - 74%
 DQN : after 24h of training
 DonutPlains1 - 19%
 YoshiIsland1 - 33%
-YoshiIsland2 - 44% (DQN a moins overfit ? il généralise mieux les niveaux inconnu ?)
+YoshiIsland2 - 44% (DQN a moins de overfit ? il généralise mieux les niveaux inconnu ?)
+
+DQN : after 48h of training :
+DonutPlains1 - 48%
+YoshiIsland1 - 32%
+YoshiIsland2 - 6% 
+
+
+
