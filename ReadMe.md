@@ -1,6 +1,7 @@
 # Super Mario World DL
 
-<video controls src="https://github.com/Perla-Al-Haddad/DeepLearning/raw/refs/heads/main/media/DonutPlains1.mp4" title="DonutPlains"></video>
+https://github.com/user-attachments/assets/d820fd2a-25f3-4bcc-bac2-536336ec4712
+
 [description]
 
 The rest of the result videos and the baseline can be found in this repo in the media folder.
