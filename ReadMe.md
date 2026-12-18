@@ -17,8 +17,11 @@ git clone https://github.com/Perla-Al-Haddad/DeepLearning.git
 Create the virtual environment and install the project requirements:
 ``` bash
 python -m venv .venv
-pip install -r requirements.txt
 source .venv/bin/activate
+pip install -r requirements.txt
+
+# update data.json config of stable retro with our config. This allows the program to read the correct data from ram.
+cp data/input/config/data.json .venv/lib/python3.12/site-packages/stable_retro/data/stable/SuperMarioWorld-Snes-v0/
 ```
 
 ## Commands
@@ -69,7 +72,7 @@ python train.py --levels [ListOfLevels] --load-path [PathToCheckpointZipFile] --
 python train.py --levels DonutPlains1 --load-path checkpoints/mario_cnn_multilevel_8480000_steps.zip --eval 100
 ```
 
-### To visualise all generated staticts for training sessions
+### To visualise all generated statistics for training sessions
 
 ``` bash
 tensorboard --logdir ./tensorboard_logs/

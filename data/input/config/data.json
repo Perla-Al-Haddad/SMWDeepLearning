@@ -7,6 +7,8 @@
     "y": { "address": 8257686, "type": "<i2" },
     "levelCleared": { "address": 8262803, "type": "|u1" },
     "powerup": { "address": 8257561, "type": "|u1" }, 
-    "onYoshi": { "address": 8263802, "type": "|u1" }
+    "onYoshi": { "address": 8263802, "type": "|u1" },
+    "playerState": { "address": 8257649, "type": "|u1" },
+    "xSpeed": { "address": 8257659, "type": "|i1" }
   }
 }
