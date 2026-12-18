@@ -74,3 +74,5 @@ python train.py --levels DonutPlains1 --load-path checkpoints/mario_cnn_multilev
 ``` bash
 tensorboard --logdir ./tensorboard_logs/
 ```
+
+![Tensorboard_example](media/Tensorboard_example.png)
